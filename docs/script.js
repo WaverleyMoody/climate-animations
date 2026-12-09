@@ -49,6 +49,9 @@ document.addEventListener('DOMContentLoaded', function () {
           if (url) {
             link.href = url;
           }
+
+          // An empty data-<projection>="" means no link exists yet, so hide it.
+          link.style.display = url === '' ? 'none' : '';
         });
       });
     });

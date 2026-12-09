@@ -380,7 +380,8 @@ main {
 /* Ice cover (north/south stereographic) videos run larger relative to
    their content than the other sections' -- scaled down 25% and centered
    so they don't dominate the page. */
-#ice_cover .panel video {
+#ice_cover .panel video,
+#wind .panel[data-projection$="_stereo"] video {
   width: 75%;
   margin: 0;
 }

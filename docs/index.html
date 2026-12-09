@@ -331,6 +331,14 @@
         <span class="tab-icon proj-icon-doublehemisphere" aria-hidden="true"></span>
         Nicolosi
       </button>
+      <button class="tab" data-projection="north_stereo" role="tab" aria-selected="false">
+        <span class="tab-icon proj-icon-northpole" aria-hidden="true"></span>
+        North Polar
+      </button>
+      <button class="tab" data-projection="south_stereo" role="tab" aria-selected="false">
+        <span class="tab-icon proj-icon-southpole" aria-hidden="true"></span>
+        South Polar
+      </button>
     </div>
 
     <div class="panels">
@@ -382,6 +390,30 @@
           <button class="loop-btn" data-loop-toggle type="button" aria-pressed="false">Loop</button>
         </div>
       </div>
+      <div class="panel" data-projection="north_stereo">
+        <video controls muted playsinline poster="">
+          <source src="videos/wind_climatology_north_stereo.mp4" type="video/mp4">
+          Your browser doesn't support embedded video. You can download the file directly instead.
+        </video>
+        <div class="speed-controls">
+          <button class="speed-btn" data-speed="0.25">Slow</button>
+          <button class="speed-btn is-active" data-speed="1">Normal</button>
+          <button class="speed-btn" data-speed="2">Fast</button>
+          <button class="loop-btn" data-loop-toggle type="button" aria-pressed="false">Loop</button>
+        </div>
+      </div>
+      <div class="panel" data-projection="south_stereo">
+        <video controls muted playsinline poster="">
+          <source src="videos/wind_climatology_south_stereo.mp4" type="video/mp4">
+          Your browser doesn't support embedded video. You can download the file directly instead.
+        </video>
+        <div class="speed-controls">
+          <button class="speed-btn" data-speed="0.25">Slow</button>
+          <button class="speed-btn is-active" data-speed="1">Normal</button>
+          <button class="speed-btn" data-speed="2">Fast</button>
+          <button class="loop-btn" data-loop-toggle type="button" aria-pressed="false">Loop</button>
+        </div>
+      </div>
     </div>
     <div class="animation-meta">
       <div class="meta-links">
@@ -392,6 +424,8 @@
            data-robinson="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_robinson.py"
            data-foucaut="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_foucaut.py"
            data-nicolosi="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_nicolosi.py"
+           data-north_stereo="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_north_stereo.py"
+           data-south_stereo="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_south_stereo.py"
            target="_blank" rel="noopener">Python Code</a>
         <a class="code-link"
            href="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_platecarree.R"
@@ -399,6 +433,8 @@
            data-robinson="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_robinson.R"
            data-foucaut="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_foucaut.R"
            data-nicolosi="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_nicolosi.R"
+           data-north_stereo="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_north_stereo.R"
+           data-south_stereo="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_south_stereo.R"
            target="_blank" rel="noopener">R Code</a>
         <a class="youtube-link"
 
@@ -412,11 +448,15 @@
 
            data-nicolosi="https://youtu.be/ft8sRD6w_Jk"
 
+           data-north_stereo=""
+
+           data-south_stereo=""
+
            target="_blank" rel="noopener">YouTube</a>
         <a class="video-download" href="#" download>Download Video</a>
       </div>
       <div class="meta-about-wrap">
-        <p class="meta-about"><strong>About:</strong> ERA5 Weekly Mean Surface Wind Speed at 10m 1979&ndash;2000. Shows the climatology of wind speed with static arrows showing mean wind direction. Each date marks the start of the week being averaged.</p>
+        <p class="meta-about"><strong>About:</strong> ERA5 Weekly Mean Surface Wind Speed at 10m 1979&ndash;2000. Shows the climatology of wind speed, with arrows showing the mean wind direction and speed for the same week. The 48 weekly means are interpolated to daily frames, and each date marks the start of the week being averaged.</p>
         <button class="meta-about-toggle" type="button">Read more</button>
       </div>
     </div>

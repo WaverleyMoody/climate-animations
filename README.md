@@ -20,7 +20,7 @@ The website is the main way to explore the library: every animation can be playe
 |---|---|---|---|---|
 | Temperature at 2 m | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi | [`2m_temperature/`](2m_temperature/scripts) |
 | Sea Level Pressure | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi | [`sea_level_pressure/`](sea_level_pressure/scripts) |
-| Surface Wind at 10 m | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi | [`wind_speed/`](wind_speed/scripts) |
+| Surface Wind at 10 m | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi, North and South Polar Stereographic | [`wind_speed/`](wind_speed/scripts) |
 | Wind Speed at 700 mb | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi | [`wind_700mb/`](wind_700mb) |
 | Precipitable Water | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi | [`precipitable_water/`](precipitable_water/scripts) |
 | Precipitation | ERA5 | 1979–2000 weekly climatology | Plate Carrée, Robinson, Foucaut, Nicolosi | [`precipitation/`](precipitation) |
