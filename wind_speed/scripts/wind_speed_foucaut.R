@@ -2,7 +2,7 @@
 # San Diego State University
 # by Waverley Moody
 # Supervised by Distinguished Professor Samuel Shen
-# R Code Version 1.0.0
+# R Code Version 1.1.0
 #
 # A reproduction of the University of Washington General Circulation
 # Animations Library by Professor John Michael Wallace.
@@ -10,7 +10,13 @@
 # Script: wind_speed_foucaut.R
 # Description: Generates the 10m surface wind speed climatology animation from ERA5 reanalysis data (1979-2000), with mean wind vectors overlaid, rendered in the Foucaut projection.
 #
-# Note: For the Plate Carrée, Robinson, and Nicolosi projections, see the other scripts in the wind_speed scripts folder.
+# Note: For the Plate Carrée, Robinson, Nicolosi, and polar stereographic projections, see the other scripts in the wind_speed scripts folder.
+#
+# Version 1.1.0 (suggestions from Professor Wallace, December 2026):
+#   - Color shading is semitransparent (alpha) so the wind arrows stand out.
+#   - The 48 weekly means are interpolated in time to 365 daily frames.
+#   - Arrow directions are computed from the projection itself, and arrow length
+#     depends only on wind speed.
 
 library(terra)
 library(ncdf4)
@@ -19,37 +25,22 @@ library(sf)
 library(av)
 
 # ── Paths ────────────────────────────────────────────────────────────────
-data_file  <- "/Users/waverleymoody/Downloads/climate_data_by_variable/wind_climatology.nc"
-output_dir <- "/Users/waverleymoody/Downloads/wind_animation_R"
-dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
-
-proj_name  <- "foucaut"
-target_crs <- "+proj=fouc +datum=WGS84 +units=m +no_defs"
-
-frames_dir <- file.path(output_dir, proj_name, "frames")
+data_file  <- "/Users/waverleymoody/Downloads/wind_climatology.nc"
+output_dir <- "/Users/waverleymoody/Downloads/wind_animation_v1.1_R"
+video_path <- file.path(output_dir, "wind_climatology_foucaut.mp4")
+frames_dir <- file.path(output_dir, "foucaut", "frames")
 dir.create(frames_dir, showWarnings = FALSE, recursive = TRUE)
 
-# ── Plot settings (identical to animate_wind.py) ───────────────────────────
+# ── Plot settings ────────────────────────────────────────────────────────
+alpha         <- 0.7   # opacity of the color shading (1 = opaque)
+fps           <- 24    # 365 daily frames -> about 15 seconds
+arrows_across <- 48    # arrows across the map, evenly spaced on the page
+map_pixels    <- 1800  # horizontal resolution of the projected shading
+arrow_scale   <- 300   # wind speed (m/s) whose arrow would span the map width
 vmin <- 0
 vmax <- 16
 
-# Starting point from the Robinson/PlateCarree tuning session -- bumped up
-# from 0.7 for longer arrow tails on Foucaut.
-arrow_scale_deg <- 1.0
-arrow_step      <- 35
-
-# ── Custom colormap with uneven stop positions ──────────────────────────────
-# Mirrors LinearSegmentedColormap.from_list with (position, color) tuples,
-# since colorRampPalette() only supports evenly-spaced stops.
-make_custom_palette <- function(colors, positions, n) {
-  rgb_mat  <- t(col2rgb(colors)) / 255
-  eval_pos <- seq(0, 1, length.out = n)
-  r <- approx(positions, rgb_mat[, 1], xout = eval_pos)$y
-  g <- approx(positions, rgb_mat[, 2], xout = eval_pos)$y
-  b <- approx(positions, rgb_mat[, 3], xout = eval_pos)$y
-  rgb(r, g, b)
-}
-
+# ── Colormap with uneven stop positions ──────────────────────────────────
 wind_color_stops <- c(
   '#ffffff', # white         (0 m/s)
   '#d0e8f0', # light blue    (3 m/s)
@@ -63,178 +54,215 @@ wind_color_stops <- c(
   '#660000'  # darkest red   (16 m/s)
 )
 wind_positions <- c(0.00, 0.20, 0.35, 0.44, 0.50, 0.60, 0.70, 0.80, 0.90, 1.00)
-
 n_colors <- 35
-wind_palette <- make_custom_palette(wind_color_stops, wind_positions, n_colors)
-breaks <- seq(vmin, vmax, length.out = n_colors + 1)
+stops <- t(col2rgb(wind_color_stops)) / 255
+mix   <- apply(stops, 2, function(ch)
+  approx(wind_positions, ch, xout = seq(0, 1, length.out = n_colors))$y)
+wind_palette <- rgb(mix[, 1], mix[, 2], mix[, 3], alpha = alpha)
 
-# ── Natural Earth basemap layers ───────────────────────────────────────────
-cat("Downloading/loading basemap layers...\n")
-coastline <- ne_coastline(scale = 50, returnclass = "sf")
-borders   <- ne_countries(scale = 50, returnclass = "sf")
-states    <- ne_states(country = "United States of America", returnclass = "sf")
-
-# Reproject once, not per frame
-coastline_p <- st_transform(coastline, target_crs)
-borders_p   <- st_transform(borders, target_crs)
-states_p    <- st_transform(states, target_crs)
-
-# ── Load pre-computed climatology ──────────────────────────────────────────
-speed_stack <- rast(data_file, subds = "wind_speed")
-u_stack     <- rast(data_file, subds = "u10")
-v_stack     <- rast(data_file, subds = "v10")
-
-# ERA5 is 0-360 -- fix all three consistently before reprojecting/subsampling
-speed_stack <- rotate(speed_stack)
-u_stack     <- rotate(u_stack)
-v_stack     <- rotate(v_stack)
-n_frames    <- nlyr(speed_stack)
-
+# ── Time interpolation: weekly -> daily ──────────────────────────────────
+# A periodic cubic spline through the weekly means, so December flows into
+# January, using the real start dates (1st, 8th, 15th, 22nd). The spline is
+# linear in the data, so it reduces to a (48 x 365) weight table. On the 48
+# original dates the weekly mean is reproduced exactly.
 nc <- nc_open(data_file)
-frame_labels <- ncvar_get(nc, "frame_label")
+frame_labels <- as.character(ncvar_get(nc, "frame_label"))
+n_weeks   <- length(frame_labels)
+jan1      <- as.Date("2001-01-01")   # any non-leap year
+parts     <- strsplit(trimws(frame_labels), " +")
+node_days <- sapply(parts, function(p)
+  as.numeric(as.Date(sprintf("2001-%02d-%02d", match(p[1], month.abb),
+                             as.integer(p[2]))) - jan1))
+weights <- t(sapply(seq_len(n_weeks), function(k) {
+  y <- as.numeric(seq_len(n_weeks) == k)
+  spline(c(node_days, 365), c(y, y[1]), xout = 0:364, method = "periodic")$y
+}))
+
+day_label <- function(day) {
+  d <- jan1 + day - 1
+  sprintf("%s %d; 1979\u20132000 Weekly Mean, interpolated daily",
+          month.abb[as.integer(format(d, "%m"))], as.integer(format(d, "%d")))
+}
+
+# ── Bilinear sampling of the 0.25 degree grid, wrapping in longitude ─────
+bilinear <- function(lon, lat) {
+  ci <- (lon %% 360) / 0.25
+  ri <- pmin(pmax((90 - lat) / 0.25, 0), 720)
+  c0 <- floor(ci); r0 <- pmin(floor(ri), 719)
+  fc <- ci - c0;   fr <- ri - r0
+  c1 <- (c0 + 1) %% 1440; c0 <- c0 %% 1440
+  at <- function(cc, rr) cc + 1 + rr * 1440   # ncdf4 stores longitude first
+  list(i00 = at(c0, r0), i10 = at(c1, r0), i01 = at(c0, r0 + 1), i11 = at(c1, r0 + 1),
+       fc = fc, fr = fr)
+}
+sample_field <- function(field, b) {
+  (1 - b$fr) * ((1 - b$fc) * field[b$i00] + b$fc * field[b$i10]) +
+    b$fr * ((1 - b$fc) * field[b$i01] + b$fc * field[b$i11])
+}
+read_week <- function(name, k) {
+  as.vector(ncvar_get(nc, name, start = c(1, 1, k), count = c(1440, 721, 1)))
+}
+sample_weeks <- function(name, b) {
+  sapply(seq_len(n_weeks), function(k) sample_field(read_week(name, k), b))
+}
+
+# ── Arrow directions ─────────────────────────────────────────────────────
+# Page directions of local east and north, by finite differences. Steps are
+# taken toward the map center so they never cross the map edge.
+unit_vectors <- function(forward, lon, lat, center = 0, eps = 0.01) {
+  dlon <- ifelse((lon - center + 180) %% 360 - 180 > 0, -eps, eps)
+  dlat <- ifelse(lat > 0, -eps, eps)
+  p0 <- forward(lon, lat)
+  list(e = (forward(lon + dlon, lat) - p0) / (dlon * cos(lat * pi / 180)),
+       n = (forward(lon, lat + dlat) - p0) / dlat)
+}
+rotate_wind <- function(u, v, basis) {
+  xy <- basis$e * u + basis$n * v
+  xy * sqrt(u^2 + v^2) / pmax(sqrt(rowSums(xy^2)), 1e-12)
+}
+
+# ── Basemap lines ────────────────────────────────────────────────────────
+# Lines are handled as plain coordinates, split wherever Natural Earth polygons
+# were cut along the dateline or the South Pole, so no false lines are drawn.
+line_coords <- function(layer) {
+  geom <- st_geometry(layer)
+  if (any(grepl("POLYGON", st_geometry_type(geom))))
+    geom <- st_cast(geom, "MULTILINESTRING")
+  xy <- st_coordinates(geom)
+  id <- apply(xy[, -(1:2), drop = FALSE], 1, paste, collapse = "-")
+  list(lon = xy[, 1], lat = xy[, 2], id = id)
+}
+# Returns segments (x0, y0, x1, y1); `keep` says which longitudes/latitudes to draw
+project_lines <- function(l, forward, keep = function(lon, lat) TRUE) {
+  n <- length(l$lon); a <- 1:(n - 1); b <- 2:n
+  on_cut <- (abs(l$lon[a]) > 179.99 & abs(l$lon[b]) > 179.99) |
+    (l$lat[a] < -89.9 | l$lat[b] < -89.9)
+  ok <- l$id[a] == l$id[b] & abs(l$lon[a] - l$lon[b]) < 180 & !on_cut &
+    keep(l$lon[a], l$lat[a]) & keep(l$lon[b], l$lat[b])
+  xy <- forward(l$lon, l$lat)
+  s <- cbind(xy[a[ok], , drop = FALSE], xy[b[ok], , drop = FALSE])
+  s[rowSums(!is.finite(s)) == 0, ]
+}
+draw_lines <- function(s, lwd) segments(s[, 1], s[, 2], s[, 3], s[, 4], lwd = lwd)
+
+cat("Loading basemap layers...\n")
+coast   <- line_coords(ne_coastline(scale = 50, returnclass = "sf"))
+borders <- line_coords(ne_countries(scale = 50, returnclass = "sf"))
+states  <- line_coords(ne_states(country = "United States of America", returnclass = "sf"))
+
+# ── Projected grids ──────────────────────────────────────────────────────
+target_crs <- "+proj=fouc +R=6371000 +units=m +no_defs"
+lonlat     <- "+proj=longlat +R=6371000 +no_defs"
+forward <- function(lon, lat) project(cbind(lon, lat), from = lonlat, to = target_crs)
+inverse <- function(x, y) project(cbind(x, y), from = target_crs, to = lonlat)
+edge_lat <- seq(-90, 90, length.out = 361)
+boundary <- rbind(forward(rep(-179.9999, 361), edge_lat),
+                  forward(rep(179.9999, 361), rev(edge_lat)))
+xr <- range(boundary[, 1]); yr <- range(boundary[, 2])
+
+# Even grid of cell centers over the map, top row first
+page_grid <- function(nx) {
+  ny <- round(nx * diff(yr) / diff(xr))
+  g  <- expand.grid(x = xr[1] + (seq_len(nx) - 0.5) / nx * diff(xr),
+                    y = yr[2] - (seq_len(ny) - 0.5) / ny * diff(yr))
+  ll  <- inverse(g$x, g$y)
+  off <- !is.finite(ll[, 1]) | !is.finite(ll[, 2])
+  ll[off, ] <- 0   # off the map: placeholder, hidden below
+  back <- forward(ll[, 1], ll[, 2])
+  inside <- !off & sqrt((back[, 1] - g$x)^2 + (back[, 2] - g$y)^2) < 1000
+  inside[is.na(inside)] <- FALSE
+  list(x = g$x, y = g$y, lon = ll[, 1], lat = ll[, 2], inside = inside, nx = nx, ny = ny)
+}
+
+cat("Sampling the 48 weekly means...\n")
+pg      <- page_grid(map_pixels)
+speed48 <- sample_weeks("wind_speed", bilinear(pg$lon, pg$lat))
+ar      <- page_grid(arrows_across)
+keep    <- ar$inside & abs(ar$lat) < 87
+ar      <- list(x = ar$x[keep], y = ar$y[keep], lon = ar$lon[keep], lat = ar$lat[keep])
+ab      <- bilinear(ar$lon, ar$lat)
+u48     <- sample_weeks("u10", ab)
+v48     <- sample_weeks("v10", ab)
+basis   <- unit_vectors(forward, ar$lon, ar$lat)
 nc_close(nc)
 
-cat(sprintf("Loaded %d frames\n", n_frames))
+coast_p   <- project_lines(coast, forward)
+borders_p <- project_lines(borders, forward)
+states_p  <- project_lines(states, forward)
 
-# ── Helper: project a single lon/lat point into a target CRS ───────────────
-proj_point <- function(lon, lat, target_crs) {
-  pts <- vect(cbind(lon, lat), crs = "EPSG:4326")
-  pts_proj <- project(pts, target_crs)
-  crds(pts_proj)
+# Graticule, as projected lines
+meridians <- lapply(c(-90, 0, 90), function(l) forward(rep(l, 181), seq(-90, 90, length.out = 181)))
+parallels <- lapply(c(-45, 0, 45), function(l) forward(seq(-179.99, 179.99, length.out = 361), rep(l, 361)))
+
+# ── Drawing helpers ──────────────────────────────────────────────────────
+speed_raster <- function(speed, nx, ny) {
+  bin <- pmin(pmax(floor((speed - vmin) / (vmax - vmin) * n_colors) + 1, 1), n_colors)
+  as.raster(matrix(wind_palette[bin], nrow = ny, ncol = nx, byrow = TRUE))
+}
+# White cover over everything outside the map outline, then the outline itself
+draw_outline <- function(boundary) {
+  u <- par("usr")
+  m <- 0.02 * (u[2] - u[1])
+  polypath(c(u[1] - m, u[2] + m, u[2] + m, u[1] - m, NA, boundary[, 1]),
+           c(u[3] - m, u[3] - m, u[4] + m, u[4] + m, NA, boundary[, 2]),
+           col = "white", border = NA, rule = "evenodd", xpd = NA)
+  polygon(boundary[, 1], boundary[, 2], border = "black", lwd = 1.2, xpd = NA)
+}
+draw_arrows <- function(x, y, w, width) {
+  ok <- sqrt(rowSums(w^2)) > 0.05
+  d  <- w * width / arrow_scale
+  suppressWarnings(arrows(x[ok], y[ok], x[ok] + d[ok, 1], y[ok] + d[ok, 2],
+                          length = 0.035, angle = 20, lwd = 1.0, col = "black"))
+}
+# Place a panel by its position on the page (left, right, bottom, top)
+panel <- function(fig, xlim, ylim, new = TRUE) {
+  par(fig = fig, mar = c(0, 0, 0, 0), new = new)
+  plot(NA, xlim = xlim, ylim = ylim, axes = FALSE, xlab = "", ylab = "",
+       xaxs = "i", yaxs = "i")
+}
+draw_titles_and_colorbar <- function(day, bar) {
+  panel(c(0, 1, 0, 1), c(0, 1), c(0, 1))
+  text(0.05, 0.96, "ERA-5 | Climate Reanalyzer", adj = c(0, 0.5), font = 2, cex = 0.85)
+  text(0.95, 0.96, day_label(day), adj = c(1, 0.5), font = 2, cex = 0.85)
+  rasterImage(as.raster(matrix(wind_palette, nrow = 1)), bar[1], bar[3], bar[2], bar[4],
+              interpolate = FALSE)
+  rect(bar[1], bar[3], bar[2], bar[4], border = "black", lwd = 1.2)
+  ticks <- seq(vmin, vmax, 2)
+  tx <- bar[1] + (ticks - vmin) / (vmax - vmin) * (bar[2] - bar[1])
+  segments(tx, bar[3], tx, bar[3] - 0.008)
+  text(tx, bar[3] - 0.022, ticks, cex = 0.75)
+  text(mean(bar[1:2]), bar[3] - 0.052, "Wind Speed at 10 m (m/s)", cex = 0.95)
 }
 
-# ── Helper: build a graticule line (meridian or parallel) in a target CRS ──
-make_meridian <- function(lon, target_crs) {
-  lats <- seq(-89.9, 89.9, length.out = 100)
-  ln <- st_linestring(cbind(lon, lats))
-  st_transform(st_sfc(ln, crs = "EPSG:4326"), target_crs)
-}
-make_parallel <- function(lat, target_crs) {
-  lons <- seq(-180, 180, length.out = 200)
-  ln <- st_linestring(cbind(lons, lat))
-  st_transform(st_sfc(ln, crs = "EPSG:4326"), target_crs)
-}
+# ── Render ───────────────────────────────────────────────────────────────
+frame_paths <- file.path(frames_dir, sprintf("frame_%03d.png", 0:364))
 
-meridians <- lapply(c(-180, -90, 0, 90, 180), make_meridian, target_crs = target_crs)
-parallels <- lapply(c(-90, -45, 0, 45, 90), make_parallel, target_crs = target_crs)
+for (day in 1:365) {
+  speed <- as.vector(speed48 %*% weights[, day])
+  wind  <- rotate_wind(as.vector(u48 %*% weights[, day]),
+                       as.vector(v48 %*% weights[, day]), basis)
 
-# ── Build clipping boundary (the true Foucaut diamond outline) ─────────────
-# See 2m_temp_foucaut.R for the full explanation.
-lats_b    <- seq(-90, 90, length.out = 200)
-left_pts  <- vect(cbind(-180, lats_b), crs = "EPSG:4326")
-right_pts <- vect(cbind(180, rev(lats_b)), crs = "EPSG:4326")
-boundary_pts    <- rbind(project(left_pts, target_crs), project(right_pts, target_crs))
-boundary_coords <- crds(boundary_pts)
-boundary_coords <- rbind(boundary_coords, boundary_coords[1, ])  # close the ring
-boundary_poly   <- vect(boundary_coords, type = "polygons", crs = target_crs)
-
-# ── Arrow grid (lon/lat positions only -- frame-invariant, built once) ─────
-col_idx  <- seq(1, ncol(u_stack), by = arrow_step)
-row_idx  <- seq(1, nrow(u_stack), by = arrow_step)
-lons_sub <- xFromCol(u_stack, col_idx)
-lats_sub <- yFromRow(u_stack, row_idx)
-
-idx_grid <- expand.grid(ri = seq_along(row_idx), ci = seq_along(col_idx))
-grid_lon <- lons_sub[idx_grid$ci]
-grid_lat <- lats_sub[idx_grid$ri]
-
-# ── Generate frames + MP4 ───────────────────────────────────────────────────
-frame_paths <- character(n_frames)
-
-for (i in seq_len(n_frames)) {
-  
-  speed_field_p <- mask(project(speed_stack[[i]], target_crs), boundary_poly)
-  
-  # Per-frame u/v values at the fixed arrow grid positions
-  u_mat   <- as.matrix(u_stack[[i]], wide = TRUE)
-  v_mat   <- as.matrix(v_stack[[i]], wide = TRUE)
-  grid_u  <- u_mat[cbind(row_idx[idx_grid$ri], col_idx[idx_grid$ci])]
-  grid_v  <- v_mat[cbind(row_idx[idx_grid$ri], col_idx[idx_grid$ci])]
-  
-  end_lon <- grid_lon + grid_u * arrow_scale_deg
-  end_lon <- ((end_lon + 180) %% 360) - 180   # dateline wrap
-  end_lat <- pmin(pmax(grid_lat + grid_v * arrow_scale_deg, -90), 90)
-  
-  valid    <- is.finite(grid_u) & is.finite(grid_v)
-  start_xy <- proj_point(grid_lon[valid], grid_lat[valid], target_crs)
-  end_xy   <- proj_point(end_lon[valid], end_lat[valid], target_crs)
-  
-  # Outlier filter -- drops the handful of bad-projection points per frame
-  # that produced stray horizontal-line artifacts on Robinson. This is the
-  # fix that actually matters; arrow_scale_deg/arrow_step are cosmetic.
-  map_ext       <- ext(speed_field_p)
-  map_width     <- as.numeric(map_ext[2] - map_ext[1])
-  max_arrow_len <- map_width * 0.03
-  arrow_len     <- sqrt((end_xy[, 1] - start_xy[, 1])^2 + (end_xy[, 2] - start_xy[, 2])^2)
-  keep          <- arrow_len < max_arrow_len
-  
-  label <- frame_labels[i]
-  fpath <- file.path(frames_dir, sprintf("frame_%03d.png", i - 1))
-  
-  png(fpath, width = 1800, height = 980, res = 150)
-  layout(matrix(1:2, nrow = 2), heights = c(5, 1.3))
-  
-  # ── Map panel ──
-  par(mar = c(2, 3, 7.5, 2), bty = "n")
-  plot(speed_field_p, col = wind_palette, breaks = breaks, range = c(vmin, vmax),
-       axes = FALSE, legend = FALSE, main = "")
-  
-  plot(st_geometry(coastline_p), add = TRUE, lwd = 1.0, col = "black")
-  plot(st_geometry(borders_p), add = TRUE, lwd = 0.8, border = "black")
-  plot(st_geometry(states_p), add = TRUE, lwd = 0.5, border = "black")
-  
-  for (m in meridians) plot(m, add = TRUE, col = "gray", lwd = 0.3)
-  for (p in parallels) plot(p, add = TRUE, col = "gray", lwd = 0.3)
-  
-  arrows(start_xy[keep, 1], start_xy[keep, 2], end_xy[keep, 1], end_xy[keep, 2],
-         length = 0.03, angle = 20, code = 2, lwd = 0.6, col = "black")
-  
-  # Pole labels -- single points, not a longitude loop (same as temp/SLP)
-  xy_n <- proj_point(0, 90, target_crs)
-  text(xy_n[1], xy_n[2], labels = "90\u00b0N", pos = 3, cex = 0.95,
-       xpd = NA, offset = 0.3)
-  xy_s <- proj_point(0, -90, target_crs)
-  text(xy_s[1], xy_s[2], labels = "90\u00b0S", pos = 1, cex = 0.95,
-       xpd = NA, offset = 0.3)
-  
-  # Latitude labels along the left edge only. No longitude labels.
-  lat_labels <- list(c(-45, "45\u00b0S"), c(0, "0\u00b0"), c(45, "45\u00b0N"))
-  for (ll in lat_labels) {
-    lat_val <- as.numeric(ll[1]); lab <- ll[2]
-    xy <- proj_point(-180, lat_val, target_crs)
-    text(xy[1], xy[2], labels = lab, pos = 2, cex = 0.95, xpd = NA, offset = 0.4)
+  png(frame_paths[day], width = 1920, height = 1440, res = 160)
+  panel(c(0.06, 0.96, 0.15, 0.915), xr, yr, new = FALSE)
+  rasterImage(speed_raster(speed, pg$nx, pg$ny), xr[1], yr[1], xr[2], yr[2], interpolate = FALSE)
+  for (m in c(meridians, parallels)) lines(m[, 1], m[, 2], col = "gray", lwd = 0.4)
+  draw_lines(coast_p, 1.0)
+  draw_lines(borders_p, 0.8)
+  draw_lines(states_p, 0.5)
+  draw_arrows(ar$x, ar$y, wind, diff(xr))
+  draw_outline(boundary)
+  for (lat in c(-45, 0, 45)) {
+    p <- forward(-179.9999, lat)
+    text(p[1], p[2], if (lat == 0) "0\u00b0" else paste0(abs(lat), "\u00b0", if (lat > 0) "N" else "S"),
+         pos = 2, offset = 0.4, cex = 0.75, xpd = NA)
   }
-  
-  mtext("ERA-5 | Climate Reanalyzer", side = 3, line = 6, adj = 0,
-        cex = 1.0, font = 2)
-  mtext(sprintf("%s; 1979\u20132000 Weekly Mean", label), side = 3, line = 6,
-        adj = 1, cex = 1.0, font = 2)
-  
-  # ── Colorbar panel ──
-  # No divider lines here -- animate_wind.py doesn't have them (unlike
-  # animate_SLP.py), so none added to match.
-  par(mar = c(4.5, 6, 1.2, 6), bty = "n")
-  pad <- (vmax - vmin) * 0.25
-  # x given as cell edges (breaks), not centers -- see SLP_foucaut.R for
-  # why: centers let image() auto-extend the outer edges past vmin/vmax,
-  # which poked color past the border rect.
-  cbar_z <- matrix(seq_len(n_colors), ncol = 1)
-  image(x = breaks, y = c(0.5, 1.5), z = cbar_z,
-        col = wind_palette, breaks = seq(0.5, n_colors + 0.5, by = 1),
-        axes = FALSE, xlab = "", ylab = "",
-        xlim = c(vmin - pad, vmax + pad))
-  usr <- par("usr")
-  rect(vmin, usr[3], vmax, usr[4], border = "black", lwd = 1.2)
-  axis(1, at = seq(vmin, vmax, 2), labels = seq(vmin, vmax, 2), cex.axis = 1.0)
-  mtext("Wind Speed at 10 m (m/s)", side = 1, line = 3.0, cex = 1.0)
-  
+  text(0, yr[2], "90\u00b0N", pos = 3, offset = 0.4, cex = 0.75, xpd = NA)
+  text(0, yr[1], "90\u00b0S", pos = 1, offset = 0.4, cex = 0.75, xpd = NA)
+
+  draw_titles_and_colorbar(day, c(0.26, 0.76, 0.08, 0.113))
   dev.off()
-  
-  frame_paths[i] <- fpath
-  cat(sprintf("Saved frame %d/%d\n", i, n_frames))
+  if (day %% 30 == 0 || day == 365) cat(sprintf("Rendered frame %d/365\n", day))
 }
 
-video_path <- file.path(output_dir, "wind_climatology_foucaut.mp4")
-av_encode_video(frame_paths, output = video_path, framerate = 4, codec = "libx264")
-
+av_encode_video(frame_paths, output = video_path, framerate = fps, codec = "libx264")
 cat(sprintf("Done! Animation saved to: %s\n", video_path))

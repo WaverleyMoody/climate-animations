@@ -2,7 +2,7 @@
 # San Diego State University
 # by Waverley Moody
 # Supervised by Distinguished Professor Samuel Shen
-# R Code Version 1.0.0
+# R Code Version 1.1.0
 #
 # A reproduction of the University of Washington General Circulation
 # Animations Library by Professor John Michael Wallace.
@@ -10,7 +10,13 @@
 # Script: wind_speed_nicolosi.R
 # Description: Generates the 10m surface wind speed climatology animation from ERA5 reanalysis data (1979-2000), with mean wind vectors overlaid, rendered as a double-hemisphere Nicolosi Globular projection.
 #
-# Note: For the Plate Carrée, Robinson, and Foucaut projections, see the other scripts in the wind_speed scripts folder.
+# Note: For the Plate Carrée, Robinson, Foucaut, and polar stereographic projections, see the other scripts in the wind_speed scripts folder.
+#
+# Version 1.1.0 (suggestions from Professor Wallace, December 2026):
+#   - Color shading is semitransparent (alpha) so the wind arrows stand out.
+#   - The 48 weekly means are interpolated in time to 365 daily frames.
+#   - Arrow directions are computed from the projection itself, and arrow length
+#     depends only on wind speed.
 
 library(terra)
 library(ncdf4)
@@ -18,81 +24,23 @@ library(rnaturalearth)
 library(sf)
 library(av)
 
-# Disable S2 spherical geometry for hemisphere clipping.
-sf::sf_use_s2(FALSE)
-
 # ── Paths ────────────────────────────────────────────────────────────────
-
-data_file <- paste0(
-  "/Users/waverleymoody/Downloads/",
-  "climate_data_by_variable/wind_climatology.nc"
-)
-
-output_dir <- paste0(
-  "/Users/waverleymoody/Downloads/",
-  "nicolosi_wind_R"
-)
-
-dir.create(
-  output_dir,
-  showWarnings = FALSE,
-  recursive = TRUE
-)
-
-frames_dir <- file.path(
-  output_dir,
-  "frames"
-)
-
-dir.create(
-  frames_dir,
-  showWarnings = FALSE,
-  recursive = TRUE
-)
-
-# ── Projection settings ──────────────────────────────────────────────────
-
-WEST_LON <- -90
-EAST_LON <- 90
-
-# Higher values create smoother output but increase processing time.
-grid_res <- 600
-
-# ── Quiver settings ──────────────────────────────────────────────────────
-
-quiver_step <- 28
-
-max_quiver_lat <- 85
-
-# arrow_scale is in meters per (m/s)
-arrow_scale <- 75000
-
-# Secondary safety net -- caps arrow length as a fraction of the
-# hemisphere's projected width
-max_arrow_len_frac <- 0.35
-
-arrow_lwd <- 0.6
-arrow_head_length <- 0.025
+data_file  <- "/Users/waverleymoody/Downloads/wind_climatology.nc"
+output_dir <- "/Users/waverleymoody/Downloads/wind_animation_v1.1_R"
+video_path <- file.path(output_dir, "wind_climatology_nicolosi.mp4")
+frames_dir <- file.path(output_dir, "nicolosi", "frames")
+dir.create(frames_dir, showWarnings = FALSE, recursive = TRUE)
 
 # ── Plot settings ────────────────────────────────────────────────────────
-
-# Same fixed color scale and custom colormap as wind_speed_platecarree.R /
-# wind_speed_robinson.R, so this animation matches the PlateCarree/
-# Robinson ones on the site.
+alpha         <- 0.7   # opacity of the color shading (1 = opaque)
+fps           <- 24    # 365 daily frames -> about 15 seconds
+arrows_across <- 28    # arrows across each hemisphere, evenly spaced on the page
+map_pixels    <- 900  # horizontal resolution of the projected shading
+arrow_scale   <- 170   # wind speed (m/s) whose arrow would span the hemisphere
 vmin <- 0
 vmax <- 16
 
-# Mirrors LinearSegmentedColormap.from_list with (position, color) tuples,
-# since colorRampPalette() only supports evenly-spaced stops.
-make_custom_palette <- function(colors, positions, n) {
-  rgb_mat  <- t(col2rgb(colors)) / 255
-  eval_pos <- seq(0, 1, length.out = n)
-  r <- approx(positions, rgb_mat[, 1], xout = eval_pos)$y
-  g <- approx(positions, rgb_mat[, 2], xout = eval_pos)$y
-  b <- approx(positions, rgb_mat[, 3], xout = eval_pos)$y
-  rgb(r, g, b)
-}
-
+# ── Colormap with uneven stop positions ──────────────────────────────────
 wind_color_stops <- c(
   '#ffffff', # white         (0 m/s)
   '#d0e8f0', # light blue    (3 m/s)
@@ -106,851 +54,215 @@ wind_color_stops <- c(
   '#660000'  # darkest red   (16 m/s)
 )
 wind_positions <- c(0.00, 0.20, 0.35, 0.44, 0.50, 0.60, 0.70, 0.80, 0.90, 1.00)
-
 n_colors <- 35
+stops <- t(col2rgb(wind_color_stops)) / 255
+mix   <- apply(stops, 2, function(ch)
+  approx(wind_positions, ch, xout = seq(0, 1, length.out = n_colors))$y)
+wind_palette <- rgb(mix[, 1], mix[, 2], mix[, 3], alpha = alpha)
 
-wind_palette <- make_custom_palette(
-  wind_color_stops,
-  wind_positions,
-  n_colors
-)
+# ── Time interpolation: weekly -> daily ──────────────────────────────────
+# A periodic cubic spline through the weekly means, so December flows into
+# January, using the real start dates (1st, 8th, 15th, 22nd). The spline is
+# linear in the data, so it reduces to a (48 x 365) weight table. On the 48
+# original dates the weekly mean is reproduced exactly.
+nc <- nc_open(data_file)
+frame_labels <- as.character(ncvar_get(nc, "frame_label"))
+n_weeks   <- length(frame_labels)
+jan1      <- as.Date("2001-01-01")   # any non-leap year
+parts     <- strsplit(trimws(frame_labels), " +")
+node_days <- sapply(parts, function(p)
+  as.numeric(as.Date(sprintf("2001-%02d-%02d", match(p[1], month.abb),
+                             as.integer(p[2]))) - jan1))
+weights <- t(sapply(seq_len(n_weeks), function(k) {
+  y <- as.numeric(seq_len(n_weeks) == k)
+  spline(c(node_days, 365), c(y, y[1]), xout = 0:364, method = "periodic")$y
+}))
 
-breaks <- seq(
-  vmin,
-  vmax,
-  length.out = n_colors + 1
-)
+day_label <- function(day) {
+  d <- jan1 + day - 1
+  sprintf("%s %d; 1979\u20132000 Weekly Mean, interpolated daily",
+          month.abb[as.integer(format(d, "%m"))], as.integer(format(d, "%d")))
+}
 
-# ── Natural Earth basemap layers ─────────────────────────────────────────
+# ── Bilinear sampling of the 0.25 degree grid, wrapping in longitude ─────
+bilinear <- function(lon, lat) {
+  ci <- (lon %% 360) / 0.25
+  ri <- pmin(pmax((90 - lat) / 0.25, 0), 720)
+  c0 <- floor(ci); r0 <- pmin(floor(ri), 719)
+  fc <- ci - c0;   fr <- ri - r0
+  c1 <- (c0 + 1) %% 1440; c0 <- c0 %% 1440
+  at <- function(cc, rr) cc + 1 + rr * 1440   # ncdf4 stores longitude first
+  list(i00 = at(c0, r0), i10 = at(c1, r0), i01 = at(c0, r0 + 1), i11 = at(c1, r0 + 1),
+       fc = fc, fr = fr)
+}
+sample_field <- function(field, b) {
+  (1 - b$fr) * ((1 - b$fc) * field[b$i00] + b$fc * field[b$i10]) +
+    b$fr * ((1 - b$fc) * field[b$i01] + b$fc * field[b$i11])
+}
+read_week <- function(name, k) {
+  as.vector(ncvar_get(nc, name, start = c(1, 1, k), count = c(1440, 721, 1)))
+}
+sample_weeks <- function(name, b) {
+  sapply(seq_len(n_weeks), function(k) sample_field(read_week(name, k), b))
+}
 
-cat("Downloading/loading basemap layers...\n")
+# ── Arrow directions ─────────────────────────────────────────────────────
+# Page directions of local east and north, by finite differences. Steps are
+# taken toward the map center so they never cross the map edge.
+unit_vectors <- function(forward, lon, lat, center = 0, eps = 0.01) {
+  dlon <- ifelse((lon - center + 180) %% 360 - 180 > 0, -eps, eps)
+  dlat <- ifelse(lat > 0, -eps, eps)
+  p0 <- forward(lon, lat)
+  list(e = (forward(lon + dlon, lat) - p0) / (dlon * cos(lat * pi / 180)),
+       n = (forward(lon, lat + dlat) - p0) / dlat)
+}
+rotate_wind <- function(u, v, basis) {
+  xy <- basis$e * u + basis$n * v
+  xy * sqrt(u^2 + v^2) / pmax(sqrt(rowSums(xy^2)), 1e-12)
+}
 
-coastline <- ne_coastline(
-  scale = 50,
-  returnclass = "sf"
-)
+# ── Basemap lines ────────────────────────────────────────────────────────
+# Lines are handled as plain coordinates, split wherever Natural Earth polygons
+# were cut along the dateline or the South Pole, so no false lines are drawn.
+line_coords <- function(layer) {
+  geom <- st_geometry(layer)
+  if (any(grepl("POLYGON", st_geometry_type(geom))))
+    geom <- st_cast(geom, "MULTILINESTRING")
+  xy <- st_coordinates(geom)
+  id <- apply(xy[, -(1:2), drop = FALSE], 1, paste, collapse = "-")
+  list(lon = xy[, 1], lat = xy[, 2], id = id)
+}
+# Returns segments (x0, y0, x1, y1); `keep` says which longitudes/latitudes to draw
+project_lines <- function(l, forward, keep = function(lon, lat) TRUE) {
+  n <- length(l$lon); a <- 1:(n - 1); b <- 2:n
+  on_cut <- (abs(l$lon[a]) > 179.99 & abs(l$lon[b]) > 179.99) |
+    (l$lat[a] < -89.9 | l$lat[b] < -89.9)
+  ok <- l$id[a] == l$id[b] & abs(l$lon[a] - l$lon[b]) < 180 & !on_cut &
+    keep(l$lon[a], l$lat[a]) & keep(l$lon[b], l$lat[b])
+  xy <- forward(l$lon, l$lat)
+  s <- cbind(xy[a[ok], , drop = FALSE], xy[b[ok], , drop = FALSE])
+  s[rowSums(!is.finite(s)) == 0, ]
+}
+draw_lines <- function(s, lwd) segments(s[, 1], s[, 2], s[, 3], s[, 4], lwd = lwd)
 
-borders <- ne_countries(
-  scale = 50,
-  returnclass = "sf"
-)
+cat("Loading basemap layers...\n")
+coast   <- line_coords(ne_coastline(scale = 50, returnclass = "sf"))
+borders <- line_coords(ne_countries(scale = 50, returnclass = "sf"))
 
-# ── Load pre-computed climatology ────────────────────────────────────────
+# ── Nicolosi hemispheres ─────────────────────────────────────────────────
+# PROJ's `nicol` has no inverse. It is worked out here from the geometry, on a
+# page scaled so each hemisphere has radius 1: every meridian is a circle through
+# both poles, which gives longitude directly, and every parallel is a circle,
+# which gives latitude by bisection.
+nicolosi_inverse <- function(x, y) {
+  s  <- x^2 + y^2 - 1
+  sx <- ifelse(abs(x) < 1e-9, 1e-9, x)
+  offset <- pmin(pmax((s + sqrt(s^2 + 4 * sx^2)) / (2 * sx), -1), 1) * 90
+  lo <- rep(0, length(x)); hi <- rep(1 - 1e-7, length(x))
+  for (i in 1:40) {
+    p  <- (lo + hi) / 2
+    up <- (x^2 + y^2 - p^2) * (p - sin(p * pi / 2)) - (p^2 - 1) * (abs(y) - p) > 0
+    lo <- ifelse(up, p, lo); hi <- ifelse(up, hi, p)
+  }
+  cbind(offset, sign(y) * (lo + hi) / 2 * 90)
+}
+angle    <- seq(0, 2 * pi, length.out = 721)
+boundary <- cbind(cos(angle), sin(angle))
 
-speed_stack <- rast(data_file, subds = "wind_speed")
-u_stack     <- rast(data_file, subds = "u10")
-v_stack     <- rast(data_file, subds = "v10")
-
-# ERA5 uses 0-360 longitude; convert all three to -180/180 consistently
-speed_stack <- rotate(speed_stack)
-u_stack     <- rotate(u_stack)
-v_stack     <- rotate(v_stack)
-
-n_frames <- nlyr(speed_stack)
-
-lons <- xFromCol(
-  speed_stack,
-  1:ncol(speed_stack)
-)
-
-lats <- yFromRow(
-  speed_stack,
-  1:nrow(speed_stack)
-)
-
-nc <- nc_open(
-  data_file
-)
-
-frame_labels <- ncvar_get(
-  nc,
-  "frame_label"
-)
-
+# Everything about one disk that does not change from frame to frame
+build_hemisphere <- function(center) {
+  crs_to  <- sprintf("+proj=nicol +lon_0=%d +R=6371000 +units=m +no_defs", center)
+  forward <- function(lon, lat) {
+    project(cbind(lon, lat), from = "+proj=longlat +R=6371000 +no_defs", to = crs_to) /
+      (6371000 * pi / 2)
+  }
+  disk_grid <- function(n) {
+    k <- (seq_len(n) - 0.5) / n * 2 - 1
+    expand.grid(x = k, y = rev(k))
+  }
+  g  <- disk_grid(map_pixels)
+  r  <- pmax(sqrt(g$x^2 + g$y^2) / 0.9999, 1)   # pull corners onto the rim (hidden later)
+  ll <- nicolosi_inverse(g$x / r, g$y / r)
+  a  <- disk_grid(arrows_across)
+  a  <- a[sqrt(a$x^2 + a$y^2) < 0.975, ]
+  al <- nicolosi_inverse(a$x, a$y)
+  ab <- bilinear(center + al[, 1], al[, 2])
+  in_disk <- function(lon, lat) abs(lon - center) <= 90
+  list(speed48 = sample_weeks("wind_speed", bilinear(center + ll[, 1], ll[, 2])),
+       x = a$x, y = a$y,
+       u48 = sample_weeks("u10", ab), v48 = sample_weeks("v10", ab),
+       basis = unit_vectors(forward, center + al[, 1], al[, 2], center),
+       coast = project_lines(coast, forward, in_disk),
+       borders = project_lines(borders, forward, in_disk))
+}
+cat("Sampling the 48 weekly means...\n")
+hemispheres <- list(build_hemisphere(-90), build_hemisphere(90))
 nc_close(nc)
 
-cat(
-  sprintf(
-    "Loaded %d frames, grid %d x %d\n",
-    n_frames,
-    length(lats),
-    length(lons)
-  )
-)
-
-# ── Helper: project one or many lon/lat points into a target CRS ───────────
-proj_point <- function(lon, lat, target_crs) {
-  pts <- vect(cbind(lon, lat), crs = "EPSG:4326")
-  pts_proj <- project(pts, target_crs)
-  crds(pts_proj)
+# ── Drawing helpers ──────────────────────────────────────────────────────
+speed_raster <- function(speed, nx, ny) {
+  bin <- pmin(pmax(floor((speed - vmin) / (vmax - vmin) * n_colors) + 1, 1), n_colors)
+  as.raster(matrix(wind_palette[bin], nrow = ny, ncol = nx, byrow = TRUE))
+}
+# White cover over everything outside the map outline, then the outline itself
+draw_outline <- function(boundary) {
+  u <- par("usr")
+  m <- 0.02 * (u[2] - u[1])
+  polypath(c(u[1] - m, u[2] + m, u[2] + m, u[1] - m, NA, boundary[, 1]),
+           c(u[3] - m, u[3] - m, u[4] + m, u[4] + m, NA, boundary[, 2]),
+           col = "white", border = NA, rule = "evenodd", xpd = NA)
+  polygon(boundary[, 1], boundary[, 2], border = "black", lwd = 1.2, xpd = NA)
+}
+draw_arrows <- function(x, y, w, width) {
+  ok <- sqrt(rowSums(w^2)) > 0.05
+  d  <- w * width / arrow_scale
+  suppressWarnings(arrows(x[ok], y[ok], x[ok] + d[ok, 1], y[ok] + d[ok, 2],
+                          length = 0.035, angle = 20, lwd = 1.0, col = "black"))
+}
+# Place a panel by its position on the page (left, right, bottom, top)
+panel <- function(fig, xlim, ylim, new = TRUE) {
+  par(fig = fig, mar = c(0, 0, 0, 0), new = new)
+  plot(NA, xlim = xlim, ylim = ylim, axes = FALSE, xlab = "", ylab = "",
+       xaxs = "i", yaxs = "i")
+}
+draw_titles_and_colorbar <- function(day, bar) {
+  panel(c(0, 1, 0, 1), c(0, 1), c(0, 1))
+  text(0.05, 0.96, "ERA-5 | Climate Reanalyzer", adj = c(0, 0.5), font = 2, cex = 0.85)
+  text(0.95, 0.96, day_label(day), adj = c(1, 0.5), font = 2, cex = 0.85)
+  rasterImage(as.raster(matrix(wind_palette, nrow = 1)), bar[1], bar[3], bar[2], bar[4],
+              interpolate = FALSE)
+  rect(bar[1], bar[3], bar[2], bar[4], border = "black", lwd = 1.2)
+  ticks <- seq(vmin, vmax, 2)
+  tx <- bar[1] + (ticks - vmin) / (vmax - vmin) * (bar[2] - bar[1])
+  segments(tx, bar[3], tx, bar[3] - 0.008)
+  text(tx, bar[3] - 0.022, ticks, cex = 0.75)
+  text(mean(bar[1:2]), bar[3] - 0.052, "Wind Speed at 10 m (m/s)", cex = 0.95)
 }
 
-# ── Build one hemisphere ─────────────────────────────────────────────────
+# ── Render ───────────────────────────────────────────────────────────────
+frame_paths <- file.path(frames_dir, sprintf("frame_%03d.png", 0:364))
 
-build_hemisphere <- function(
-    lons,
-    lats,
-    central_lon,
-    grid_res
-) {
-  
-  proj_str <- sprintf(
-    "+proj=nicol +lon_0=%f +R=6371000",
-    central_lon
-  )
-  
-  # Calculate angular longitude offset from the hemisphere center.
-  lon_diff <- (
-    (lons - central_lon + 180) %% 360
-  ) - 180
-  
-  # Keep only longitudes within 90 degrees of the center.
-  mask_1d <- abs(lon_diff) <= 90
-  
-  candidate_idx <- which(
-    mask_1d
-  )
-  
-  # Sort longitudes by angular offset.
-  ord <- order(
-    lon_diff[candidate_idx]
-  )
-  
-  col_index <- candidate_idx[ord]
-  
-  lons_hemi <- lons[col_index]
-  
-  # Create the longitude/latitude grid.
-  #
-  # Latitude varies fastest, matching R's column-major matrix flattening
-  # when as.vector() is used later.
-  grid <- expand.grid(
-    lat = lats,
-    lon = lons_hemi
-  )
-  
-  pts <- vect(
-    cbind(
-      grid$lon,
-      grid$lat
-    ),
-    crs = "EPSG:4326"
-  )
-  
-  XY <- crds(
-    project(
-      pts,
-      proj_str
-    )
-  )
-  
-  # Trace the outer boundary of the hemisphere.
-  edge_lats <- seq(
-    -90,
-    90,
-    length.out = 400
-  )
-  
-  b1 <- vect(
-    cbind(
-      rep(
-        central_lon + 90,
-        length(edge_lats)
-      ),
-      edge_lats
-    ),
-    crs = "EPSG:4326"
-  )
-  
-  b2 <- vect(
-    cbind(
-      rep(
-        central_lon - 90,
-        length(edge_lats)
-      ),
-      edge_lats
-    ),
-    crs = "EPSG:4326"
-  )
-  
-  b1_xy <- crds(
-    project(
-      b1,
-      proj_str
-    )
-  )
-  
-  b2_xy <- crds(
-    project(
-      b2,
-      proj_str
-    )
-  )
-  
-  boundary_xy <- rbind(
-    b1_xy,
-    b2_xy[nrow(b2_xy):1, ]
-  )
-  
-  boundary_poly <- vect(
-    rbind(
-      boundary_xy,
-      boundary_xy[1, ]
-    ),
-    type = "polygons",
-    crs = proj_str
-  )
-  
-  # Clip coastlines and borders before projection.
-  hemi_bbox <- st_as_sfc(
-    st_bbox(
-      c(
-        xmin = central_lon - 90,
-        xmax = central_lon + 90,
-        ymin = -90,
-        ymax = 90
-      ),
-      crs = st_crs(4326)
-    )
-  )
-  
-  coastline_clip <- suppressWarnings(
-    st_intersection(
-      st_geometry(coastline),
-      hemi_bbox
-    )
-  )
-  
-  borders_clip <- suppressWarnings(
-    st_intersection(
-      st_geometry(borders),
-      hemi_bbox
-    )
-  )
-  
-  coastline_p <- st_transform(
-    coastline_clip,
-    proj_str
-  )
-  
-  borders_p <- st_transform(
-    borders_clip,
-    proj_str
-  )
-  
-  # Create the regular projected-space raster template.
-  template <- rast(
-    ext(boundary_poly),
-    ncol = grid_res,
-    nrow = grid_res,
-    crs = proj_str
-  )
-  
-  # Width of the hemisphere in projected meters -- used by the outlier
-  # arrow-length filter in draw_hemisphere_quiver().
-  boundary_ext <- ext(boundary_poly)
-  map_width <- as.numeric(boundary_ext[2] - boundary_ext[1])
-  
-  # ── Quiver geometry: subsample the (already hemisphere-restricted,
-  # correctly-ordered) row/col indices, project those points, and
-  # precompute the local rotation Jacobian at each -- none of this
-  # depends on frame data, only on the grid and the projection.
-  quiver_rows_all <- seq(1, length(lats), by = quiver_step)
-  
-  # Drop rows too close to the pole -- see max_quiver_lat comment above.
-  # This is a uniform latitude cutoff, so it's safe to filter entire rows
-  # here rather than needing to touch quiver_cols.
-  quiver_rows <- quiver_rows_all[abs(lats[quiver_rows_all]) <= max_quiver_lat]
-  
-  quiver_cols <- col_index[seq(1, length(col_index), by = quiver_step)]
-  
-  qgrid <- expand.grid(
-    lat = lats[quiver_rows],
-    lon = lons[quiver_cols]
-  )
-  
-  quiver_XY <- proj_point(qgrid$lon, qgrid$lat, proj_str)
-  
-  # Use centered finite differences to estimate how local eastward and
-  # northward vectors rotate under the Nicolosi projection. Centered
-  # differences are more stable than one-sided differences near the curved
-  # hemisphere edge.
-  R_earth <- 6371000
-  eps <- 0.01
-  
-  xy_east <- proj_point(
-    qgrid$lon + eps,
-    qgrid$lat,
-    proj_str
-  )
-  
-  xy_west <- proj_point(
-    qgrid$lon - eps,
-    qgrid$lat,
-    proj_str
-  )
-  
-  xy_north <- proj_point(
-    qgrid$lon,
-    pmin(qgrid$lat + eps, 89.999),
-    proj_str
-  )
-  
-  xy_south <- proj_point(
-    qgrid$lon,
-    pmax(qgrid$lat - eps, -89.999),
-    proj_str
-  )
-  
-  # Physical distances represented by the centered perturbations.
-  east_dist <- (
-    2 * eps * pi / 180 *
-      R_earth *
-      cos(qgrid$lat * pi / 180)
-  )
-  
-  north_dist <- 2 * eps * pi / 180 * R_earth
-  
-  east_dist[abs(east_dist) < 1e-6] <- NA_real_
-  
-  # Local projection Jacobian:
-  #
-  #   [dx/de  dx/dn]
-  #   [dy/de  dy/dn]
-  #
-  # where e and n are physical eastward and northward distances.
-  quiver_dxde <- (
-    xy_east[, 1] - xy_west[, 1]
-  ) / east_dist
-  
-  quiver_dyde <- (
-    xy_east[, 2] - xy_west[, 2]
-  ) / east_dist
-  
-  quiver_dxdn <- (
-    xy_north[, 1] - xy_south[, 1]
-  ) / north_dist
-  
-  quiver_dydn <- (
-    xy_north[, 2] - xy_south[, 2]
-  ) / north_dist
-  
-  list(
-    col_index = col_index,
-    XY = XY,
-    proj_str = proj_str,
-    template = template,
-    boundary_poly = boundary_poly,
-    map_width = map_width,
-    coastline_p = coastline_p,
-    borders_p = borders_p,
-    quiver_rows = quiver_rows,
-    quiver_cols = quiver_cols,
-    quiver_XY = quiver_XY,
-    quiver_dxde = quiver_dxde,
-    quiver_dyde = quiver_dyde,
-    quiver_dxdn = quiver_dxdn,
-    quiver_dydn = quiver_dydn
-  )
-}
+for (day in 1:365) {
 
-cat("Precomputing Western Hemisphere geometry...\n")
+  png(frame_paths[day], width = 1920, height = 1200, res = 160)
+  for (h in 1:2) {
+    hemi  <- hemispheres[[h]]
+    speed <- as.vector(hemi$speed48 %*% weights[, day])
+    wind  <- rotate_wind(as.vector(hemi$u48 %*% weights[, day]),
+                         as.vector(hemi$v48 %*% weights[, day]), hemi$basis)
+    left  <- c(0.025, 0.515)[h]
+    panel(c(left, left + 0.46, 0.175, 0.911), c(-1.005, 1.005), c(-1.005, 1.005), new = h > 1)
+    rasterImage(speed_raster(speed, map_pixels, map_pixels), -1, -1, 1, 1, interpolate = FALSE)
+    draw_lines(hemi$coast, 1.0)
+    draw_lines(hemi$borders, 0.8)
+    draw_arrows(hemi$x, hemi$y, wind, 2)
+    draw_outline(boundary)
+  }
 
-west <- build_hemisphere(
-  lons = lons,
-  lats = lats,
-  central_lon = WEST_LON,
-  grid_res = grid_res
-)
-
-cat("Precomputing Eastern Hemisphere geometry...\n")
-
-east <- build_hemisphere(
-  lons = lons,
-  lats = lats,
-  central_lon = EAST_LON,
-  grid_res = grid_res
-)
-
-# ── Rasterize one hemisphere for one animation frame ─────────────────────
-
-render_hemisphere_raster <- function(
-    frame_mat,
-    hemi
-) {
-  
-  # Extract the data columns belonging to this hemisphere.
-  data_hemi <- frame_mat[
-    ,
-    hemi$col_index,
-    drop = FALSE
-  ]
-  
-  # Flatten the matrix in column-major order.
-  values_vec <- as.vector(
-    data_hemi
-  )
-  
-  valid <- (
-    is.finite(values_vec) &
-      is.finite(hemi$XY[, 1]) &
-      is.finite(hemi$XY[, 2])
-  )
-  
-  pts_vals <- vect(
-    hemi$XY[
-      valid,
-      ,
-      drop = FALSE
-    ],
-    crs = hemi$proj_str
-  )
-  
-  pts_vals$val <- values_vec[valid]
-  
-  # Rasterize the projected point values.
-  r_hemi <- rasterize(
-    pts_vals,
-    hemi$template,
-    field = "val",
-    fun = "mean"
-  )
-  
-  # Fill empty cells caused by uneven projected point spacing.
-  filled <- focal(
-    r_hemi,
-    w = 5,
-    fun = "mean",
-    na.rm = TRUE,
-    na.policy = "only"
-  )
-  
-  r_hemi <- cover(
-    r_hemi,
-    filled
-  )
-  
-  # Clip the result to the hemisphere boundary.
-  mask(
-    r_hemi,
-    hemi$boundary_poly
-  )
-}
-
-# ── Draw rotated wind vectors for one hemisphere on the current device ──
-
-draw_hemisphere_quiver <- function(
-    u_mat,
-    v_mat,
-    hemi
-) {
-  
-  # Extract u and v in the same latitude-fastest ordering used when the
-  # quiver coordinates and projection Jacobian were constructed.
-  u_sub <- u_mat[
-    hemi$quiver_rows,
-    hemi$quiver_cols,
-    drop = FALSE
-  ]
-  
-  v_sub <- v_mat[
-    hemi$quiver_rows,
-    hemi$quiver_cols,
-    drop = FALSE
-  ]
-  
-  grid_u <- as.vector(u_sub)
-  grid_v <- as.vector(v_sub)
-  
-  # ERA5 u/v components point toward the direction of air motion:
-  #   u > 0 means eastward motion
-  #   v > 0 means northward motion
-  #
-  # Transform the local east/north vector into projected x/y coordinates.
-  dx_raw <- (
-    hemi$quiver_dxde * grid_u +
-      hemi$quiver_dxdn * grid_v
-  )
-  
-  dy_raw <- (
-    hemi$quiver_dyde * grid_u +
-      hemi$quiver_dydn * grid_v
-  )
-  
-  wind_speed <- sqrt(
-    grid_u^2 + grid_v^2
-  )
-  
-  projected_norm <- sqrt(
-    dx_raw^2 + dy_raw^2
-  )
-  
-  valid <- (
-    is.finite(grid_u) &
-      is.finite(grid_v) &
-      is.finite(wind_speed) &
-      is.finite(dx_raw) &
-      is.finite(dy_raw) &
-      is.finite(projected_norm) &
-      projected_norm > 1e-10 &
-      wind_speed > 0.05
-  )
-  
-  start_xy <- hemi$quiver_XY[
-    valid,
-    ,
-    drop = FALSE
-  ]
-  
-  # Keep only the projected direction from the Jacobian, then restore the
-  # original wind-speed magnitude. This prevents projection scale distortion
-  # from producing misleading arrow lengths and apparent directions.
-  direction_x <- dx_raw[valid] / projected_norm[valid]
-  direction_y <- dy_raw[valid] / projected_norm[valid]
-  
-  display_length <- wind_speed[valid] * arrow_scale
-  
-  end_xy <- cbind(
-    start_xy[, 1] + direction_x * display_length,
-    start_xy[, 2] + direction_y * display_length
-  )
-  
-  arrow_len <- sqrt(
-    (end_xy[, 1] - start_xy[, 1])^2 +
-      (end_xy[, 2] - start_xy[, 2])^2
-  )
-  
-  max_arrow_len <- hemi$map_width * max_arrow_len_frac
-  
-  keep <- (
-    is.finite(arrow_len) &
-      arrow_len > 0 &
-      arrow_len < max_arrow_len
-  )
-  
-  arrows(
-    x0 = start_xy[keep, 1],
-    y0 = start_xy[keep, 2],
-    x1 = end_xy[keep, 1],
-    y1 = end_xy[keep, 2],
-    length = arrow_head_length,
-    angle = 20,
-    code = 2,
-    lwd = arrow_lwd,
-    col = "black",
-    xpd = FALSE
-  )
-}
-
-# ── Generate PNG frames ──────────────────────────────────────────────────
-
-frame_paths <- character(
-  n_frames
-)
-
-for (i in seq_len(n_frames)) {
-  
-  speed_mat <- as.matrix(
-    speed_stack[[i]],
-    wide = TRUE
-  )
-  
-  u_mat <- as.matrix(
-    u_stack[[i]],
-    wide = TRUE
-  )
-  
-  v_mat <- as.matrix(
-    v_stack[[i]],
-    wide = TRUE
-  )
-  
-  west_r <- render_hemisphere_raster(
-    speed_mat,
-    west
-  )
-  
-  east_r <- render_hemisphere_raster(
-    speed_mat,
-    east
-  )
-  
-  label <- frame_labels[i]
-  
-  fpath <- file.path(
-    frames_dir,
-    sprintf(
-      "frame_%03d.png",
-      i - 1
-    )
-  )
-  
-  png(
-    filename = fpath,
-    width = 1800,
-    height = 980,
-    res = 150
-  )
-  
-  # Layout:
-  #
-  #   Panel 1: full-width title row
-  #   Panel 2: western hemisphere
-  #   Panel 3: eastern hemisphere
-  #   Panel 4: full-width colorbar
-  #
-  # The first value controls title-row height.
-  # The third value controls colorbar-row height.
-  layout(
-    matrix(
-      c(
-        1, 1,
-        2, 3,
-        4, 4
-      ),
-      nrow = 3,
-      byrow = TRUE
-    ),
-    heights = c(
-      0.42,
-      5,
-      0.95
-    )
-  )
-  
-  # ── Full-width title panel ─────────────────────────────────────────────
-  
-  par(
-    mar = c(0, 1, 0, 1),
-    bty = "n"
-  )
-  
-  plot.new()
-  
-  # Left-side title.
-  mtext(
-    "ERA-5 | Climate Reanalyzer",
-    side = 3,
-    line = -1.8,
-    adj = 0,
-    cex = 1.0,
-    font = 2
-  )
-  
-  # Right-side title.
-  mtext(
-    sprintf(
-      "%s; 1979\u20132000 Weekly Mean",
-      label
-    ),
-    side = 3,
-    line = -1.8,
-    adj = 1,
-    cex = 1.0,
-    font = 2
-  )
-  
-  # ── Western Hemisphere panel ───────────────────────────────────────────
-  
-  par(
-    mar = c(1, 1, 1, 1),
-    bty = "n"
-  )
-  
-  plot(
-    west_r,
-    col = wind_palette,
-    breaks = breaks,
-    range = c(vmin, vmax),
-    axes = FALSE,
-    legend = FALSE,
-    main = "",
-    asp = 1
-  )
-  
-  draw_hemisphere_quiver(
-    u_mat,
-    v_mat,
-    west
-  )
-  
-  plot(
-    west$coastline_p,
-    add = TRUE,
-    lwd = 1.0,
-    col = "black"
-  )
-  
-  plot(
-    west$borders_p,
-    add = TRUE,
-    lwd = 0.8,
-    border = "black"
-  )
-  
-  plot(
-    west$boundary_poly,
-    add = TRUE,
-    border = "black",
-    lwd = 1,
-    col = NA
-  )
-  
-  # ── Eastern Hemisphere panel ───────────────────────────────────────────
-  
-  par(
-    mar = c(1, 1, 1, 1),
-    bty = "n"
-  )
-  
-  plot(
-    east_r,
-    col = wind_palette,
-    breaks = breaks,
-    range = c(vmin, vmax),
-    axes = FALSE,
-    legend = FALSE,
-    main = "",
-    asp = 1
-  )
-  
-  draw_hemisphere_quiver(
-    u_mat,
-    v_mat,
-    east
-  )
-  
-  plot(
-    east$coastline_p,
-    add = TRUE,
-    lwd = 1.0,
-    col = "black"
-  )
-  
-  plot(
-    east$borders_p,
-    add = TRUE,
-    lwd = 0.8,
-    border = "black"
-  )
-  
-  plot(
-    east$boundary_poly,
-    add = TRUE,
-    border = "black",
-    lwd = 1,
-    col = NA
-  )
-  
-  # ── Full-width colorbar panel ──────────────────────────────────────────
-  
-  par(
-    mar = c(4.0, 6, 0.8, 6),
-    bty = "n",
-    pty = "m"
-  )
-  
-  pad <- (
-    vmax - vmin
-  ) * 0.25
-  
-  cbar_z <- matrix(
-    seq_len(n_colors),
-    ncol = 1
-  )
-  
-  image(
-    x = breaks,
-    y = c(0.7, 1.3),
-    z = cbar_z,
-    col = wind_palette,
-    breaks = seq(
-      0.5,
-      n_colors + 0.5,
-      by = 1
-    ),
-    axes = FALSE,
-    xlab = "",
-    ylab = "",
-    xlim = c(
-      vmin - pad,
-      vmax + pad
-    ),
-    ylim = c(
-      0.5,
-      1.5
-    )
-  )
-  
-  # NOTE: no divider-line loop here -- that's an SLP-specific style
-  # (SLP_nicolosi.R uses it, the Python animate_nicolosi_wind.py source
-  # this script is translated from does not), left over from the SLP
-  # script being used as its starting point. Matches the wind PlateCarree/
-  # Robinson scripts too, which also have no colorbar dividers.
-  
-  rect(
-    vmin,
-    0.7,
-    vmax,
-    1.3,
-    border = "black",
-    lwd = 1.2
-  )
-  
-  axis(
-    side = 1,
-    at = seq(
-      vmin,
-      vmax,
-      2
-    ),
-    labels = seq(
-      vmin,
-      vmax,
-      2
-    ),
-    cex.axis = 1.0
-  )
-  
-  mtext(
-    "Wind Speed at 10 m (m/s)",
-    side = 1,
-    line = 2.7,
-    cex = 1.0
-  )
-  
-  # Close the PNG device.
+  draw_titles_and_colorbar(day, c(0.26, 0.76, 0.10, 0.14))
   dev.off()
-  
-  # Save the completed frame path.
-  frame_paths[i] <- fpath
-  
-  cat(
-    sprintf(
-      "Saved frame %d/%d\n",
-      i,
-      n_frames
-    )
-  )
+  if (day %% 30 == 0 || day == 365) cat(sprintf("Rendered frame %d/365\n", day))
 }
 
-# ── Encode frames as MP4 ─────────────────────────────────────────────────
-
-video_path <- file.path(
-  output_dir,
-  "nicolosi_wind.mp4"
-)
-
-av_encode_video(
-  input = frame_paths,
-  output = video_path,
-  framerate = 4,
-  codec = "libx264"
-)
-
-cat(
-  sprintf(
-    "Done! Animation saved to: %s\n",
-    video_path
-  )
-)
+av_encode_video(frame_paths, output = video_path, framerate = fps, codec = "libx264")
+cat(sprintf("Done! Animation saved to: %s\n", video_path))
