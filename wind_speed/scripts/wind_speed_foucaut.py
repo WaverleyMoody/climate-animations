@@ -9,7 +9,7 @@ A reproduction of the University of Washington General Circulation
 Animations Library by Professor John Michael Wallace.
 
 Script: wind_speed_foucaut.py
-Description: Generates the 10m surface wind speed climatology animation from ERA5 reanalysis data (1979-2000), with mean wind vectors overlaid, rendered in the Foucaut projection.
+Description: Generates the 10m surface wind speed climatology animation from ERA5 reanalysis data (1979-2025, 5-week running mean), with mean wind vectors overlaid, rendered in the Foucaut projection.
 Note: For the Plate Carrée, Robinson, Nicolosi, and polar stereographic projections, see the other scripts in the wind_speed scripts folder.
 
 Version 1.1.0 (suggestions from Professor Wallace, December 2026):
@@ -40,8 +40,8 @@ from scipy.ndimage import map_coordinates
 matplotlib.rcParams['font.family'] = 'Arial'
 
 # ── Paths ────────────────────────────────────────────────────────────────────
-DATA_FILE = Path('/Users/waverleymoody/Downloads/wind_climatology.nc')
-OUTPUT_DIR = Path('/Users/waverleymoody/Downloads/wind_animation_v1.1')
+DATA_FILE = Path('/Volumes/CLIMATEDATA/era5/wind_speed/wind_climatology_1979_2025_rm5.nc')
+OUTPUT_DIR = Path('/Users/waverleymoody/Downloads/wind_animation_v1.2')
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 VIDEO_OUT = OUTPUT_DIR / 'wind_climatology_foucaut.mp4'
 
@@ -207,7 +207,7 @@ def field_on_day(weekly, day):
 
 def day_label(day):
     d = JAN1 + dt.timedelta(days=day)
-    return f'{d:%b} {d.day}; 1979–2000 Weekly Mean, interpolated daily'
+    return f'{d:%b} {d.day}; 1979–2025 5-Week Running Mean, interpolated daily'
 
 
 def speed_image(day):
