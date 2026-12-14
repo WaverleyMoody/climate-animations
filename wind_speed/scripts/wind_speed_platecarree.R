@@ -8,7 +8,7 @@
 # Animations Library by Professor John Michael Wallace.
 #
 # Script: wind_speed_platecarree.R
-# Description: Generates the 10m surface wind speed climatology animation from ERA5 reanalysis data (1979-2000), with mean wind vectors overlaid, rendered in the Plate Carrée projection.
+# Description: Generates the 10m surface wind speed climatology animation from ERA5 reanalysis data (1979-2025, 5-week running mean), with mean wind vectors overlaid, rendered in the Plate Carrée projection.
 #
 # Note: For the Robinson, Foucaut, Nicolosi, and polar stereographic projections, see the other scripts in the wind_speed scripts folder.
 #
@@ -25,8 +25,8 @@ library(sf)
 library(av)
 
 # ── Paths ────────────────────────────────────────────────────────────────
-data_file  <- "/Users/waverleymoody/Downloads/wind_climatology.nc"
-output_dir <- "/Users/waverleymoody/Downloads/wind_animation_v1.1_R"
+data_file  <- "/Volumes/CLIMATEDATA/era5/wind_speed/wind_climatology_1979_2025_rm5.nc"
+output_dir <- "/Users/waverleymoody/Downloads/wind_animation_v1.2_R"
 video_path <- file.path(output_dir, "wind_climatology.mp4")
 frames_dir <- file.path(output_dir, "platecarree", "frames")
 dir.create(frames_dir, showWarnings = FALSE, recursive = TRUE)
@@ -80,7 +80,7 @@ weights <- t(sapply(seq_len(n_weeks), function(k) {
 
 day_label <- function(day) {
   d <- jan1 + day - 1
-  sprintf("%s %d; 1979\u20132000 Weekly Mean, interpolated daily",
+  sprintf("%s %d; 1979\u20132025 5-Week Running Mean, interpolated daily",
           month.abb[as.integer(format(d, "%m"))], as.integer(format(d, "%d")))
 }
 
