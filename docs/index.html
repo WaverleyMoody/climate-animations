@@ -70,6 +70,7 @@
       <a href="https://cds.climate.copernicus.eu/" target="_blank" rel="noopener">Copernicus Climate Data Store (CDS)</a>,
       covering the period <strong>1979&ndash;2000</strong>. Each frame represents a
       <strong>weekly mean</strong> (weeks starting on the 1st, 8th, 15th, and 22nd of each month).
+      Surface Wind has been extended to <strong>1979&ndash;2025</strong> and smoothed with a 5-week centered running mean.
     </p>
   </div>
 </header>
@@ -417,7 +418,7 @@
     </div>
     <div class="animation-meta">
       <div class="meta-links">
-        <a href="https://github.com/WaverleyMoody/climate-animations/releases/download/climatology_v1.0_data/wind_climatology.nc">Data Download</a>
+        <a href="https://github.com/WaverleyMoody/climate-animations/releases/download/climatology_v1.1_data/wind_climatology_1979_2025_rm5.nc">Data Download</a>
         <a class="code-link"
            href="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_platecarree.py"
            data-platecarree="https://github.com/WaverleyMoody/climate-animations/blob/main/wind_speed/scripts/wind_speed_platecarree.py"
@@ -456,7 +457,7 @@
         <a class="video-download" href="#" download>Download Video</a>
       </div>
       <div class="meta-about-wrap">
-        <p class="meta-about"><strong>About:</strong> ERA5 Weekly Mean Surface Wind Speed at 10m 1979&ndash;2000. Shows the climatology of wind speed, with arrows showing the mean wind direction and speed for the same week. The 48 weekly means are interpolated to daily frames, and each date marks the start of the week being averaged.</p>
+        <p class="meta-about"><strong>About:</strong> ERA5 Weekly Mean Surface Wind Speed at 10m 1979&ndash;2025, smoothed with a 5-week centered running mean. Shows the climatology of wind speed, with arrows showing the mean wind direction and speed for the same week. The 48 smoothed weekly means are interpolated to daily frames, and each date marks the start of the week being averaged.</p>
         <button class="meta-about-toggle" type="button">Read more</button>
       </div>
     </div>
